@@ -1,0 +1,8 @@
+/* Simple minimal styles */
+body {
+  font-family: sans-serif;
+  background: #fff;
+  color: #000;
+  margin: 0;
+  padding: 40px;
+}
