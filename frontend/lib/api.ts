@@ -1,6 +1,6 @@
 // frontend/lib/api.ts
-// Typed API client for Django and FastAPI backends.
-// All calls are from the browser to our own servers — no Nango/Notion tokens here.
+// Typed API client for Django backend (FastAPI has been eliminated).
+// All calls are from the browser to Django — no Nango/Notion tokens here.
 
 import type {
   ConnectUrlResponse,
@@ -9,7 +9,6 @@ import type {
 } from "./types";
 
 const DJANGO_URL = process.env.NEXT_PUBLIC_DJANGO_URL ?? "http://localhost:8000";
-const FASTAPI_URL = process.env.NEXT_PUBLIC_FASTAPI_URL ?? "http://localhost:8001";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -38,7 +37,7 @@ export class ApiError extends Error {
   }
 }
 
-// ── Django ────────────────────────────────────────────────────────────────────
+// ── Django — Auth & Connection Management ─────────────────────────────────────
 
 /**
  * GET /auth/notion/connect
@@ -59,7 +58,7 @@ export async function getNotionConnectUrl(
 /**
  * POST /auth/notion/save-connection-id
  * After nango.auth() resolves, saves Nango's auto-assigned connectionId
- * to Django so FastAPI proxy calls use the correct identifier.
+ * to Django so proxy calls use the correct identifier.
  */
 export async function saveNangoConnectionId(
   authToken: string,
@@ -78,40 +77,57 @@ export async function saveNangoConnectionId(
   );
 }
 
-// ── FastAPI ───────────────────────────────────────────────────────────────────
+// ── Django — Notion Data (previously FastAPI) ─────────────────────────────────
 
 /**
  * GET /oauth/callback?connection_id=...
  * Called after Nango redirects back. Validates connection + token via proxy.
+ * Now served by Django (was FastAPI /oauth/callback).
  */
 export async function handleOAuthCallback(
   connectionId: string
 ): Promise<OAuthCallbackResponse> {
   return fetchJSON<OAuthCallbackResponse>(
-    `${FASTAPI_URL}/oauth/callback?connection_id=${encodeURIComponent(connectionId)}`
+    `${DJANGO_URL}/oauth/callback?connection_id=${encodeURIComponent(connectionId)}`
   );
 }
 
 /**
  * GET /notion/fetch-notion-data?connection_id=...
  * Fetches Notion pages via Nango proxy and stores them in Supabase.
+ * Now served by Django (was FastAPI /notion/fetch-notion-data).
  */
 export async function fetchNotionData(
+  authToken: string,
   connectionId: string
 ): Promise<FetchNotionDataResponse> {
   return fetchJSON<FetchNotionDataResponse>(
-    `${FASTAPI_URL}/notion/fetch-notion-data?connection_id=${encodeURIComponent(connectionId)}`
+    `${DJANGO_URL}/notion/fetch-notion-data?connection_id=${encodeURIComponent(connectionId)}`,
+    {
+      headers: {
+        Authorization: `Token ${authToken}`,
+        "Content-Type": "application/json",
+      },
+    }
   );
 }
 
 /**
  * GET /notion/documents?connection_id=...
  * Returns previously cached documents from Supabase (no Notion API call).
+ * Now served by Django (was FastAPI /notion/documents).
  */
 export async function getStoredDocuments(
+  authToken: string,
   connectionId: string
 ): Promise<FetchNotionDataResponse> {
   return fetchJSON<FetchNotionDataResponse>(
-    `${FASTAPI_URL}/notion/documents?connection_id=${encodeURIComponent(connectionId)}`
+    `${DJANGO_URL}/notion/documents?connection_id=${encodeURIComponent(connectionId)}`,
+    {
+      headers: {
+        Authorization: `Token ${authToken}`,
+        "Content-Type": "application/json",
+      },
+    }
   );
 }

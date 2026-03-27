@@ -2,10 +2,13 @@ Django>=4.2,<5.0
 djangorestframework>=3.14
 django-cors-headers>=4.3
 requests>=2.31
+urllib3>=2.0
 python-decouple>=3.8
-psycopg2-binary>=2.9   # swap for psycopg if using Supabase later
-uuid
+psycopg2-binary>=2.9
+supabase>=2.3
 
 # Development / Testing
+pytest>=7.4
 pytest-django>=4.7
+responses>=0.25
 factory-boy>=3.3

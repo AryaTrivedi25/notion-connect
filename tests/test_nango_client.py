@@ -1,20 +1,22 @@
 """
 tests/test_nango_client.py
 
-Unit tests for NangoClient.
-Uses respx to mock httpx calls — no real HTTP traffic.
+Unit tests for the Django sync NangoClient.
+Uses 'responses' to mock requests calls — no real HTTP traffic.
 """
 import pytest
-import respx
-import httpx
+import responses as responses_lib
+import requests
 
-from fastapi_app.utils.nango_client import (
+from django_app.notion_auth.utils.nango_client import (
     NangoClient,
     NangoAuthError,
     NangoConnectionError,
     NangoServerError,
 )
 
+
+NANGO_BASE = "https://api.nango.dev"
 
 MOCK_CONNECTION_RESPONSE = {
     "connection_id": "test-conn-123",
@@ -25,68 +27,116 @@ MOCK_CONNECTION_RESPONSE = {
 }
 
 
-@pytest.mark.asyncio
-async def test_get_connection_success():
-    """Successful 200 response returns parsed dict."""
-    with respx.mock(base_url="https://api.nango.dev") as mock:
-        mock.get("/connection/test-conn-123").mock(
-            return_value=httpx.Response(200, json=MOCK_CONNECTION_RESPONSE)
-        )
+@responses_lib.activate
+def test_get_connection_success():
+    """Successful 200 response from Nango returns parsed dict."""
+    responses_lib.add(
+        responses_lib.GET,
+        f"{NANGO_BASE}/connection/test-conn-123",
+        json=MOCK_CONNECTION_RESPONSE,
+        status=200,
+    )
 
-        async with NangoClient() as client:
-            result = await client.get_connection("test-conn-123")
+    client = NangoClient()
+    result = client.get_connection("test-conn-123")
 
     assert result["connection_id"] == "test-conn-123"
     assert result["credentials"]["access_token"] == "secret-notion-token"
 
 
-@pytest.mark.asyncio
-async def test_get_connection_auth_error_raises_nango_auth_error():
-    """401 → NangoAuthError (bad secret key)."""
-    with respx.mock(base_url="https://api.nango.dev") as mock:
-        mock.get("/connection/test-conn-123").mock(
-            return_value=httpx.Response(401, json={"error": "Unauthorized"})
+@responses_lib.activate
+def test_get_connection_auth_error_raises_nango_auth_error():
+    """401 from Nango → NangoAuthError (bad secret key)."""
+    responses_lib.add(
+        responses_lib.GET,
+        f"{NANGO_BASE}/connection/test-conn-123",
+        json={"error": "Unauthorized"},
+        status=401,
+    )
+
+    client = NangoClient()
+    with pytest.raises(NangoAuthError):
+        client.get_connection("test-conn-123")
+
+
+@responses_lib.activate
+def test_get_connection_not_found_raises_nango_connection_error():
+    """404 from Nango → NangoConnectionError (connection_id not found)."""
+    responses_lib.add(
+        responses_lib.GET,
+        f"{NANGO_BASE}/connection/unknown-id",
+        json={"error": "Not found"},
+        status=404,
+    )
+
+    client = NangoClient()
+    with pytest.raises(NangoConnectionError):
+        client.get_connection("unknown-id")
+
+
+@responses_lib.activate
+def test_get_connection_server_error_raises_nango_server_error():
+    """5xx from Nango → NangoServerError."""
+    # Add multiple responses to cover retry attempts (3 retries configured)
+    for _ in range(4):
+        responses_lib.add(
+            responses_lib.GET,
+            f"{NANGO_BASE}/connection/conn-id",
+            body="Service Unavailable",
+            status=503,
         )
 
-        with pytest.raises(NangoAuthError):
-            async with NangoClient() as client:
-                await client.get_connection("test-conn-123")
+    client = NangoClient()
+    with pytest.raises(NangoServerError):
+        client.get_connection("conn-id")
 
 
-@pytest.mark.asyncio
-async def test_get_connection_not_found_raises_nango_connection_error():
-    """404 → NangoConnectionError (connection_id not in Nango)."""
-    with respx.mock(base_url="https://api.nango.dev") as mock:
-        mock.get("/connection/unknown-id").mock(
-            return_value=httpx.Response(404, json={"error": "Not found"})
-        )
+@responses_lib.activate
+def test_proxy_post_success():
+    """Successful proxy POST returns parsed JSON from Notion."""
+    proxy_response = {"results": [{"id": "page-1", "object": "page"}], "has_more": False}
+    responses_lib.add(
+        responses_lib.POST,
+        f"{NANGO_BASE}/proxy/v1/search",
+        json=proxy_response,
+        status=200,
+    )
 
-        with pytest.raises(NangoConnectionError):
-            async with NangoClient() as client:
-                await client.get_connection("unknown-id")
+    client = NangoClient()
+    result = client.proxy_post(
+        connection_id="conn-abc",
+        endpoint="v1/search",
+        json_body={"page_size": 1},
+    )
+
+    assert result["results"][0]["id"] == "page-1"
 
 
-@pytest.mark.asyncio
-async def test_get_connection_server_error_raises_after_retries():
-    """
-    5xx → NangoServerError after retry exhaustion.
-    We disable retries via patching stop to stop_after_attempt(1).
-    """
-    import fastapi_app.utils.nango_client as nango_module
-    from unittest.mock import patch
-    from tenacity import stop_after_attempt
+@responses_lib.activate
+def test_proxy_post_auth_error():
+    """401 on proxy call → NangoAuthError."""
+    responses_lib.add(
+        responses_lib.POST,
+        f"{NANGO_BASE}/proxy/v1/search",
+        json={"error": "Unauthorized"},
+        status=401,
+    )
 
-    with respx.mock(base_url="https://api.nango.dev") as mock:
-        mock.get("/connection/conn-id").mock(
-            return_value=httpx.Response(503, text="Service Unavailable")
-        )
+    client = NangoClient()
+    with pytest.raises(NangoAuthError):
+        client.proxy_post(connection_id="conn-abc", endpoint="v1/search")
 
-        # Patch the retry stop condition to avoid 3-attempt delay in tests
-        with patch.object(
-            NangoClient.get_connection,
-            "retry",
-            NangoClient.get_connection.retry.copy(stop=stop_after_attempt(1)),
-        ):
-            with pytest.raises(NangoServerError):
-                async with NangoClient() as client:
-                    await client.get_connection("conn-id")
+
+@responses_lib.activate
+def test_proxy_post_connection_error():
+    """404 on proxy call → NangoConnectionError."""
+    responses_lib.add(
+        responses_lib.POST,
+        f"{NANGO_BASE}/proxy/v1/search",
+        json={"error": "Connection not found"},
+        status=404,
+    )
+
+    client = NangoClient()
+    with pytest.raises(NangoConnectionError):
+        client.proxy_post(connection_id="bad-conn", endpoint="v1/search")

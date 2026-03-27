@@ -1,6 +1,6 @@
 # Notion OAuth Integration via Nango
 
-A production-ready OAuth integration layer connecting **Django** (user/session management) and **FastAPI** (API layer) with **Nango** as the OAuth proxy for **Notion**.
+A production-ready OAuth integration layer connecting **Django** (user/session management, API endpoints) with **Nango** as the OAuth proxy for **Notion**.
 
 ---
 
@@ -8,25 +8,20 @@ A production-ready OAuth integration layer connecting **Django** (user/session m
 
 ```
 Notion_integration/
-├── django_app/              # User management + connection_id storage
+├── django_app/              # Core backend application
 │   ├── core/                # Settings, root URLs, WSGI
-│   └── notion_auth/         # Model, views, serializers, admin, migrations
-├── fastapi_app/             # OAuth callback + token services
-│   ├── main.py              # App entrypoint
-│   ├── routes/oauth.py      # GET /oauth/callback
-│   ├── services/
-│   │   ├── nango_service.py # Token retrieval from Nango
-│   │   └── notion_service.py# Token validation via Notion API
-│   ├── utils/nango_client.py# Reusable Nango HTTP client (with retry)
-│   └── models/schemas.py    # Pydantic v2 schemas
-├── shared/
-│   ├── config.py            # Centralised env var loader (pydantic-settings)
-│   └── logging_config.py    # Structured JSON logging
-├── tests/                   # Unit tests (no real HTTP calls)
-├── .env.example
-├── requirements_django.txt
-├── requirements_fastapi.txt
-└── pytest.ini
+│   └── notion_auth/         # Complete Notion OAuth implementation
+│       ├── models.py        # NotionConnection (Nango connection mapping)
+│       ├── views.py         # OAuth callback, connect URLs, API endpoints
+│       ├── urls.py          # /auth/notion/, /oauth/, /notion/ paths
+│       ├── services/        # Logic: NotionService, SupabaseService
+│       └── utils/           # Sync NangoClient (requests-based)
+├── frontend/                # Next.js React frontend
+│   └── lib/api.ts           # Typed API client calling Django backend
+├── tests/                   # Pytest suite with mock HTTP calls
+├── .env                     # Server environment variables
+├── requirements_django.txt  # Python dependencies
+└── pytest.ini               # Test configuration
 ```
 
 ---
@@ -49,11 +44,7 @@ python -m venv .venv
 ### 3. Install dependencies
 
 ```powershell
-# Django
 pip install -r requirements_django.txt
-
-# FastAPI (in same or separate env)
-pip install -r requirements_fastapi.txt
 ```
 
 ### 4. Configure environment variables
@@ -63,7 +54,6 @@ Copy-Item .env.example .env
 # Edit .env and set at minimum:
 #   NANGO_SECRET_KEY=<your Nango secret>
 #   DJANGO_SECRET_KEY=<a strong random key>
-#   DJANGO_INTERNAL_SECRET=<same secret in both apps>
 ```
 
 ### 5. Apply Django migrations
@@ -72,7 +62,7 @@ Copy-Item .env.example .env
 python django_app/manage.py migrate
 ```
 
-### 6. Create a Django superuser (for testing)
+### 6. Create a Django superuser (optional)
 
 ```powershell
 python django_app/manage.py createsuperuser
@@ -82,20 +72,20 @@ python django_app/manage.py createsuperuser
 
 ## Running the Services
 
-### Django (port 8000)
+### Django Backend (port 8000)
 
 ```powershell
 $env:DJANGO_SETTINGS_MODULE = "django_app.core.settings"
 python django_app/manage.py runserver 8000
 ```
 
-### FastAPI (port 8001)
+### Frontend (Next.js - port 3000)
 
 ```powershell
-uvicorn fastapi_app.main:app --reload --port 8001
+cd frontend
+npm install
+npm run dev
 ```
-
-Interactive docs: http://localhost:8001/docs
 
 ---
 
@@ -109,11 +99,10 @@ User →  https://api.nango.dev/connect/notion?connection_id=<uuid>
                     │
                     ▼ Nango handles OAuth with Notion
                     ▼ Nango stores token
-FastAPI ← GET /oauth/callback?connection_id=<uuid>
+Django ← GET /oauth/callback?connection_id=<uuid>
     │
-    ├── Validates connection_id with Django (internal, secret-gated)
-    ├── Fetches token from Nango API (server-side only)
-    ├── Validates token with Notion POST /v1/search
+    ├── Validates connection_id from local DB
+    ├── Validates token with Notion POST /v1/search (via Nango proxy)
     └── Returns { valid, has_data, message } — token NEVER in response
 ```
 
@@ -121,20 +110,15 @@ FastAPI ← GET /oauth/callback?connection_id=<uuid>
 
 ## API Reference
 
-### Django
-
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/auth/notion/connect` | Token/Session | Returns Nango OAuth URL |
-| POST | `/auth/notion/validate-connection` | X-Internal-Secret header | Internal: validates connection_id |
-| POST | `/api-token-auth/` | — | Obtain DRF auth token |
-
-### FastAPI
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/oauth/callback?connection_id=<uuid>` | OAuth callback handler |
-| GET | `/health` | Health check |
+| GET | `/auth/notion/connect` | Token/Session | Returns Nango connect token and Django connection ID |
+| POST | `/auth/notion/save-connection-id` | Token/Session | Saves assigned Nango connection ID to user profile |
+| GET | `/oauth/callback?connection_id=<uuid>` | None | OAuth callback handler that validates connection via Nango proxy |
+| GET | `/notion/fetch-notion-data` | Token/Session | Proxies requests to Notion API and syncs documents to Supabase |
+| GET | `/notion/documents` | Token/Session | Retrieves cached Notion documents straight from Supabase |
+| POST | `/api-token-auth/` | None | Obtain DRF auth token for user sessions |
+| GET | `/health` | None | Service liveness probe |
 
 ---
 
@@ -144,42 +128,23 @@ FastAPI ← GET /oauth/callback?connection_id=<uuid>
 pytest tests/ -v
 ```
 
-All tests are fully mocked — no real API credentials needed.
+All tests are fully mocked (using the `responses` library) — no real API credentials needed and no external network traffic occurs.
 
 Expected output:
 ```
 tests/test_nango_client.py::test_get_connection_success           PASSED
-tests/test_nango_client.py::test_get_connection_auth_error_...    PASSED
-tests/test_nango_client.py::test_get_connection_not_found_...     PASSED
-tests/test_nango_client.py::test_get_connection_server_error_...  PASSED
-tests/test_nango_service.py::test_get_connection_parses_...       PASSED
-tests/test_nango_service.py::test_get_connection_missing_token_.. PASSED
-tests/test_nango_service.py::test_get_connection_propagates_...   PASSED
-tests/test_nango_service.py::test_access_token_excluded_...       PASSED
+...
 tests/test_notion_service.py::test_validate_token_valid_with_data PASSED
-tests/test_notion_service.py::test_validate_token_valid_no_data   PASSED
-tests/test_notion_service.py::test_validate_token_invalid_...     PASSED
-tests/test_notion_service.py::test_validate_token_missing_...     PASSED
-tests/test_notion_service.py::test_validate_token_network_error   PASSED
+...
+tests/test_supabase_service.py::test_upsert_documents_multiple    PASSED
+...
+============================= 20 passed in 1.54s ==============================
 ```
 
 ---
 
 ## Security Notes
 
-- Access tokens are **never** logged or returned in API responses
-- The `NangoConnectionData.access_token` field has `exclude=True` (Pydantic)
-- Inter-service Django ↔ FastAPI calls use a shared secret (`X-Internal-Secret` header)
-- Set `DJANGO_DEBUG=False` in production (disables Swagger UI and relaxes CORS)
-
----
-
-## Extension Points for Next Steps
-
-| Feature | Where to extend |
-|---------|----------------|
-| Fetch Notion pages | `NotionService` — add `search_pages()`, `list_databases()` |
-| Store tokens in Supabase | `NangoService.get_connection()` — add persistence call |
-| Background sync | Create `fastapi_app/tasks/` with APScheduler or Celery |
-| Next.js frontend | Hit `GET /auth/notion/connect` to get the Nango URL, redirect user |
-| AI processing | Add `fastapi_app/services/ai_service.py` post-parse step |
+- Access tokens are **never** logged, retrieved by Django, or returned in API responses.
+- The `NangoClient` exclusively uses Nango's `/proxy` endpoints, where Nango injects the token server-side.
+- Set `DJANGO_DEBUG=False` in production (disables loose CORS routing).

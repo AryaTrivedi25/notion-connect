@@ -101,12 +101,17 @@ STATIC_URL = "static/"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# ── Inter-service shared secret (FastAPI → Django validation) ─────────────────
+# ── Inter-service shared secret (kept for ValidateConnectionView) ─────────────
 DJANGO_INTERNAL_SECRET = config("DJANGO_INTERNAL_SECRET", default="change-me-shared-secret")
 
 # ── Nango ──────────────────────────────────────────────────────────────────────
 NANGO_SECRET_KEY = config("NANGO_SECRET_KEY", default="")
+NANGO_BASE_URL = config("NANGO_BASE_URL", default="https://api.nango.dev")
 NANGO_PROVIDER_CONFIG_KEY = config("NANGO_PROVIDER_CONFIG_KEY", default="notion")
+
+# ── Supabase (server-side only — NEVER expose to frontend) ────────────────────
+SUPABASE_URL = config("SUPABASE_URL", default="")
+SUPABASE_SERVICE_ROLE_KEY = config("SUPABASE_SERVICE_ROLE_KEY", default="")
 
 # ── CORS ───────────────────────────────────────────────────────────────────
 # Allow the Next.js frontend to call Django API endpoints.
@@ -119,4 +124,3 @@ CORS_ALLOW_HEADERS = [
     "content-type",
     "x-internal-secret",
 ]
-

@@ -1,94 +1,88 @@
 """
 tests/test_notion_service.py
 
-Unit tests for NotionService (Nango proxy-based).
-
-All Notion calls go through NangoClient.proxy_post().
-Tests mock NangoClient — no real HTTP traffic.
+Unit tests for Django's sync NotionService.
+Mocks NangoClient.proxy_post — no real HTTP traffic.
 """
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
-from fastapi_app.services.notion_service import NotionService
-from fastapi_app.models.schemas import TokenValidationResult
-from fastapi_app.utils.nango_client import NangoConnectionError
+from django_app.notion_auth.services.notion_service import NotionService
+from django_app.notion_auth.utils.nango_client import NangoConnectionError
 
 FAKE_CONN_ID = "conn-test-xyz"
 
 
-def _mock_nango_client(return_value=None, side_effect=None):
-    """Helper: returns a patched NangoClient context manager."""
-    mock_client = AsyncMock()
+def _patch_nango(return_value=None, side_effect=None):
+    """
+    Returns a context-manager patch for NangoClient.proxy_post.
+    The sync NangoClient is instantiated directly (no context manager), so we
+    patch the class and configure the instance's proxy_post method.
+    """
+    mock_instance = MagicMock()
     if side_effect:
-        mock_client.proxy_post = AsyncMock(side_effect=side_effect)
+        mock_instance.proxy_post = MagicMock(side_effect=side_effect)
     else:
-        mock_client.proxy_post = AsyncMock(return_value=return_value)
+        mock_instance.proxy_post = MagicMock(return_value=return_value)
 
-    return MagicMock(
-        __aenter__=AsyncMock(return_value=mock_client),
-        __aexit__=AsyncMock(return_value=False),
+    return patch(
+        "django_app.notion_auth.services.notion_service.NangoClient",
+        return_value=mock_instance,
     )
 
 
-@pytest.mark.asyncio
-async def test_validate_token_valid_with_data():
+# ── validate_token ────────────────────────────────────────────────────────────
+
+def test_validate_token_valid_with_data():
     """Proxy returns results → valid=True, has_data=True."""
     proxy_response = {"results": [{"type": "page", "id": "page-1"}], "has_more": False}
-    mock_cm = _mock_nango_client(return_value=proxy_response)
 
-    with patch("fastapi_app.services.notion_service.NangoClient", return_value=mock_cm):
+    with _patch_nango(return_value=proxy_response):
         service = NotionService()
-        result = await service.validate_token(FAKE_CONN_ID)
+        result = service.validate_token(FAKE_CONN_ID)
 
-    assert isinstance(result, TokenValidationResult)
-    assert result.valid is True
-    assert result.has_data is True
-    assert result.error_code is None
+    assert result["valid"] is True
+    assert result["has_data"] is True
+    assert result["error_code"] is None
 
 
-@pytest.mark.asyncio
-async def test_validate_token_valid_no_data():
+def test_validate_token_valid_no_data():
     """Proxy returns empty results → valid=True, has_data=False."""
     proxy_response = {"results": [], "has_more": False}
-    mock_cm = _mock_nango_client(return_value=proxy_response)
 
-    with patch("fastapi_app.services.notion_service.NangoClient", return_value=mock_cm):
+    with _patch_nango(return_value=proxy_response):
         service = NotionService()
-        result = await service.validate_token(FAKE_CONN_ID)
+        result = service.validate_token(FAKE_CONN_ID)
 
-    assert result.valid is True
-    assert result.has_data is False
+    assert result["valid"] is True
+    assert result["has_data"] is False
 
 
-@pytest.mark.asyncio
-async def test_validate_token_nango_connection_error():
+def test_validate_token_nango_connection_error():
     """NangoConnectionError (invalid token / unknown connection) → valid=False."""
-    mock_cm = _mock_nango_client(side_effect=NangoConnectionError("Connection not found"))
-
-    with patch("fastapi_app.services.notion_service.NangoClient", return_value=mock_cm):
+    with _patch_nango(side_effect=NangoConnectionError("Connection not found")):
         service = NotionService()
-        result = await service.validate_token(FAKE_CONN_ID)
+        result = service.validate_token(FAKE_CONN_ID)
 
-    assert result.valid is False
-    assert result.error_code == "invalid_token"
+    assert result["valid"] is False
+    assert result["error_code"] == "invalid_token"
+    assert "Connection not found" in result["error_detail"]
 
 
-@pytest.mark.asyncio
-async def test_validate_token_unexpected_error():
+def test_validate_token_unexpected_error():
     """Any unexpected exception → valid=False, error_code='unexpected_error'."""
-    mock_cm = _mock_nango_client(side_effect=RuntimeError("Something went wrong"))
-
-    with patch("fastapi_app.services.notion_service.NangoClient", return_value=mock_cm):
+    with _patch_nango(side_effect=RuntimeError("Something went wrong")):
         service = NotionService()
-        result = await service.validate_token(FAKE_CONN_ID)
+        result = service.validate_token(FAKE_CONN_ID)
 
-    assert result.valid is False
-    assert result.error_code == "unexpected_error"
+    assert result["valid"] is False
+    assert result["error_code"] == "unexpected_error"
 
 
-@pytest.mark.asyncio
-async def test_fetch_pages_returns_documents():
-    """fetch_pages() parses Notion results into NotionDocument list."""
+# ── fetch_pages ───────────────────────────────────────────────────────────────
+
+def test_fetch_pages_returns_documents():
+    """fetch_pages() parses Notion results into a list of dicts."""
     proxy_response = {
         "results": [
             {
@@ -103,34 +97,46 @@ async def test_fetch_pages_returns_documents():
         ],
         "has_more": False,
     }
-    mock_cm = _mock_nango_client(return_value=proxy_response)
 
-    with patch("fastapi_app.services.notion_service.NangoClient", return_value=mock_cm):
+    with _patch_nango(return_value=proxy_response):
         service = NotionService()
-        docs = await service.fetch_pages(FAKE_CONN_ID)
+        docs = service.fetch_pages(FAKE_CONN_ID)
 
     assert len(docs) == 1
-    assert docs[0].notion_page_id == "page-abc"
-    assert docs[0].title == "My Test Page"
-    assert docs[0].connection_id == FAKE_CONN_ID
+    assert docs[0]["notion_page_id"] == "page-abc"
+    assert docs[0]["title"] == "My Test Page"
+    assert docs[0]["connection_id"] == FAKE_CONN_ID
 
 
-@pytest.mark.asyncio
-async def test_fetch_pages_skips_items_without_id():
+def test_fetch_pages_skips_items_without_id():
     """Pages missing 'id' field are skipped gracefully."""
     proxy_response = {
         "results": [
-            {"object": "page", "properties": {}},  # no 'id'
+            {"object": "page", "properties": {}},          # no 'id' — should be skipped
             {"id": "page-valid", "object": "page", "properties": {}},
         ],
         "has_more": False,
     }
-    mock_cm = _mock_nango_client(return_value=proxy_response)
 
-    with patch("fastapi_app.services.notion_service.NangoClient", return_value=mock_cm):
+    with _patch_nango(return_value=proxy_response):
         service = NotionService()
-        docs = await service.fetch_pages(FAKE_CONN_ID)
+        docs = service.fetch_pages(FAKE_CONN_ID)
 
     assert len(docs) == 1
-    assert docs[0].notion_page_id == "page-valid"
-    assert docs[0].title == "Untitled"  # no title → fallback
+    assert docs[0]["notion_page_id"] == "page-valid"
+    assert docs[0]["title"] == "Untitled"  # no title → fallback
+
+
+def test_fetch_pages_with_query():
+    """query string is forwarded in the request body."""
+    proxy_response = {"results": [], "has_more": False}
+
+    with _patch_nango(return_value=proxy_response) as mock_cls:
+        service = NotionService()
+        docs = service.fetch_pages(FAKE_CONN_ID, query="meeting notes")
+
+    # proxy_post is always called with keyword args; extract json_body from kwargs
+    call_args = mock_cls.return_value.proxy_post.call_args
+    body = call_args.kwargs.get("json_body", {})
+    assert body.get("query") == "meeting notes"
+    assert docs == []

@@ -6,6 +6,8 @@ import { fetchNotionData, ApiError } from "@/lib/api";
 import { useConnection } from "@/context/ConnectionContext";
 import type { NotionDocument } from "@/lib/types";
 
+const DJANGO_AUTH_TOKEN = process.env.NEXT_PUBLIC_DJANGO_AUTH_TOKEN ?? "";
+
 export default function DashboardPage() {
   const router = useRouter();
   const { connectionId, reset } = useConnection();
@@ -17,7 +19,7 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const result = await fetchNotionData(id);
+      const result = await fetchNotionData(DJANGO_AUTH_TOKEN, id);
       setDocs(result.documents);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to fetch Notion data.");
